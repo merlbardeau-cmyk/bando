@@ -1,0 +1,10 @@
+:root {
+  --bando-accent: #A3FF00;
+  --bando-background: #0B0B0B;
+  --bando-text: #FFFFFF;
+  --bando-surface: #191919;
+  --bando-border: #2A2A2A;
+  --bando-muted: #A1A1AA;
+  --bando-font: Inter, system-ui, sans-serif;
+  --bando-radius: 16px;
+}
