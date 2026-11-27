@@ -38,7 +38,6 @@ const sips=n=>`${n} gorgée${n>1?"s":""}`;
 let toastT=null;
 const toast=(t,win=false,ms=2200)=>{const el=$("#toast");el.innerHTML=t?`<div class="toast${win?" win":""}">${esc(t)}</div>`:"";clearTimeout(toastT);if(t&&ms)toastT=setTimeout(()=>{el.innerHTML=""},ms)};
 const CODE_ABC="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const peerId=code=>"bando-"+code.toLowerCase();
 
 /* ---------- Identité locale ---------- */
 const params=new URLSearchParams(location.search);
@@ -48,7 +47,7 @@ let me={name:ls.get("bd_name",""),av:ls.get("bd_av",0)};
 
 /* ---------- État ---------- */
 let screen="home";       /* home | join | wait | live */
-let isHost=false,local=false,peer=null,hostConn=null,conns={},connected=false,retries=0,retryT=null;
+let isHost=false,local=false,connected=false,retries=0,retryT=null;
 let S=null;              /* état public reçu ou calculé */
 const imgs={};           /* id -> src (url ou dataURL) */
 let mySecret=null;
@@ -76,15 +75,15 @@ const broadcast=()=>{
   if(!isHost)return;
   H.players.forEach(p=>{p.photos=pool.filter(x=>x.owner===p.id).length});
   S=JSON.parse(JSON.stringify(H));
-  for(const k in conns){const c=conns[k];if(c.open)try{c.send({t:"state",s:S})}catch(e){}}
+  if(!local)pub(TP(H.code)+"/s",{t:"state",s:S},true);
   persist();render();
 };
 const sendImg=ph=>{
   const msg=ph.url?{t:"img",id:ph.id,url:ph.url}:{t:"img",id:ph.id,data:ph.data};
   imgs[ph.id]=ph.url||ph.data;
-  for(const k in conns){const c=conns[k];if(c.open)try{c.send(msg)}catch(e){}}
+  if(!local)pub(TP(H.code)+"/a",msg);
 };
-const sendSecrets=()=>{for(const k in conns){const c=conns[k];if(c.open&&c._pid)try{c.send({t:"secret",w:SEC.words?SEC.words[c._pid]||null:null})}catch(e){}}};
+const sendSecrets=()=>{if(local)return;H.players.forEach(p=>{if(!p.local&&p.id!==myKey)toClient(p.id,{t:"secret",w:SEC.words?SEC.words[p.id]||null:null})})};
 /* photos disponibles : celles des joueurs + les quatre portraits du kit (sauf pour « À qui la photo ? ») */
 const photoPool=kind=>kind==="whose"?pool:pool.concat(PORTRAITS);
 const ownerOf=ph=>{if(!ph.seed)return ph.owner;const p=H.players.find(x=>x.av===ph.seed);return p?p.id:null};
@@ -173,103 +172,139 @@ const hostCmd=(c,v)=>{
   if(c==="zoomKo"&&g){const b=g.buzz.shift();if(b)g.locked.push(b)}
   if(c==="bidReveal"&&g){let best=null;active().forEach(p=>{const b=g.in[p.id];if(b&&(!best||b>best[1]))best=[p.id,b]});if(!best)return;g.win=best[0];g.bid=best[1];g.step="ready"}
   if(c==="bidGo"&&g){g.step="run";g.left=30;stopTick();tick=setInterval(()=>{const z=H.g;if(!z||z.step!=="run"){stopTick();return}z.left--;if(z.left<=0){z.left=0;z.step="reveal";stopTick()}broadcast()},1000)}
-  if(c==="kick"&&v!==myKey){H.players=H.players.filter(x=>x.id!==v);pool=pool.filter(x=>x.owner!==v);if(conns[v]){try{conns[v].close()}catch(e){}delete conns[v]}}
+  if(c==="kick"&&v!==myKey){H.players=H.players.filter(x=>x.id!==v);pool=pool.filter(x=>x.owner!==v);}
   if(c==="addLocal"){const n=String(v.name||"").trim();if(n)addPlayer("loc-"+uid(6),n,v.av,true)}
   if(c==="bingoStop"){H.bingo=null}
   broadcast();if(c==="impReveal")sendSecrets();
 };
 
 /* =========================================================
-   RÉSEAU (PeerJS : connexion directe entre téléphones)
+   RÉSEAU : relais temps réel (MQTT sur WebSocket sécurisé)
+   Fonctionne en 4G/5G et en Wi-Fi. Deux relais publics en secours.
    ========================================================= */
-const peerOpts={debug:0};
+const BROKERS=["wss://broker.emqx.io:8084/mqtt","wss://broker.hivemq.com:8884/mqtt"];
+const TP=code=>`bando/v2/${code}`;
+const mq=(url,extra={})=>mqtt.connect(url,Object.assign({clean:true,connectTimeout:7000,reconnectPeriod:2000,keepalive:20,clientId:"bd_"+uid(12),resubscribe:true},extra));
+let hostLinks=[],seen={},presenceT=null,hbT=null,cli=null,gotState=false;
+const pub=(topic,obj,retain=false)=>{const s=JSON.stringify(obj);hostLinks.forEach(c=>{if(c.connected)try{c.publish(topic,s,{qos:0,retain})}catch(e){}})};
+const toClient=(key,obj)=>pub(TP(H.code)+"/p/"+key,obj);
+
 const startHost=(resume)=>{
   isHost=true;local=false;
   const code=resume?resume.code:uid(5,CODE_ABC);
   if(resume){H=resume;H.players.forEach(p=>{if(!p.local&&p.id!==myKey)p.on=false});H.game=null;H.g=null}else hostInit(code);
-  screen="live";broadcast();toast("Ouverture de la salle…",false,0);
-  const open=()=>{
-    peer=new Peer(peerId(code),peerOpts);
-    peer.on("open",()=>{connected=true;toast("Salle ouverte · "+code,true,1600);render()});
-    peer.on("error",e=>{
-      if(e.type==="unavailable-id"){toast("Récupération de la salle…",false,0);setTimeout(()=>{try{peer.destroy()}catch(x){}open()},3000);return}
-      if(e.type==="peer-unavailable")return;
-      connected=false;toast("Connexion impossible. Le mode un téléphone reste disponible.",false,4000);render();
-    });
-    peer.on("disconnected",()=>{setTimeout(()=>{try{peer.reconnect()}catch(x){}},1500)});
-    peer.on("connection",onConn);
-  };
-  open();
+  screen="live";toast("Ouverture de la salle…",false,0);
+  hostLinks=BROKERS.map(url=>{
+    const c=mq(url);
+    c.on("connect",()=>{c.subscribe(TP(code)+"/h");const was=connected;connected=true;if(!was)toast("Salle ouverte · "+code,true,1600);broadcast()});
+    c.on("message",(t,buf)=>{let m;try{m=JSON.parse(buf.toString())}catch(e){return}onClientMsg(m)});
+    c.on("close",()=>{connected=hostLinks.some(x=>x.connected);render()});
+    c.on("error",()=>{});
+    return c;
+  });
+  broadcast();
+  clearInterval(presenceT);
+  presenceT=setInterval(()=>{const now=Date.now();let ch=false;H.players.forEach(p=>{if(p.local||p.id===myKey)return;const on=now-(seen[p.id]||0)<30000;if(p.on!==on){p.on=on;ch=true}});if(ch)broadcast()},5000);
   window.addEventListener("beforeunload",e=>{if(isHost&&!local){e.preventDefault();e.returnValue=""}});
 };
-const onConn=c=>{
-  c.on("data",m=>{
-    if(!m||typeof m!=="object")return;
-    if(m.t==="hello"){
-      const key=String(m.key||"").replace(/[^a-z0-9-]/gi,"").slice(0,24)||uid(8);
-      c._pid=key;if(conns[key]&&conns[key]!==c){try{conns[key].close()}catch(e){}}conns[key]=c;
-      addPlayer(key,m.name,m.av,false);broadcast();
-      const cur=H.g&&H.g.img?photoPool("all").find(p=>p.id===H.g.img)||pool.find(p=>p.id===H.g.img):null;
-      if(cur)try{c.send(cur.url?{t:"img",id:cur.id,url:cur.url}:{t:"img",id:cur.id,data:cur.data})}catch(e){}
-      if(SEC.words)try{c.send({t:"secret",w:SEC.words[key]||null})}catch(e){}
-    }
-    else if(m.t==="photo"&&c._pid&&typeof m.data==="string"&&m.data.startsWith("data:image/")&&m.data.length<900000){
-      if(pool.filter(p=>p.owner===c._pid).length<150){pool.push({id:uid(8),owner:c._pid,data:m.data});schedule()}
-    }
-    else if(m.t==="act"&&c._pid)act(c._pid,m.k,m.v);
-  });
-  c.on("close",()=>{if(c._pid&&conns[c._pid]===c){delete conns[c._pid];const p=H.players.find(x=>x.id===c._pid);if(p)p.on=false;broadcast()}});
+const onClientMsg=m=>{
+  if(!m||typeof m!=="object")return;
+  const key=String(m.key||"").replace(/[^a-z0-9-]/gi,"").slice(0,24);if(!key||key===myKey)return;
+  seen[key]=Date.now();
+  if(m.t==="hello"){
+    addPlayer(key,m.name,m.av,false);broadcast();
+    const cur=H.g&&H.g.img?pool.concat(PORTRAITS).find(p=>p.id===H.g.img):null;
+    if(cur)toClient(key,cur.url?{t:"img",id:cur.id,url:cur.url}:{t:"img",id:cur.id,data:cur.data});
+    if(SEC.words)toClient(key,{t:"secret",w:SEC.words[key]||null});
+    toClient(key,{t:"welcome"});
+  }
+  else if(m.t==="ping"){const p=H.players.find(x=>x.id===key);if(!p){toClient(key,{t:"rehello"})}else if(!p.on){p.on=true;broadcast()}}
+  else if(m.t==="bye"){const p=H.players.find(x=>x.id===key);if(p){p.on=false;broadcast()}}
+  else if(m.t==="photo"&&typeof m.data==="string"&&m.data.startsWith("data:image/")&&m.data.length<700000){
+    if(H.players.find(x=>x.id===key)&&pool.filter(p=>p.owner===key).length<150){pool.push({id:uid(8),owner:key,data:m.data});schedule()}
+  }
+  else if(m.t==="act")act(key,m.k,m.v);
 };
-let schedT=null;const schedule=()=>{if(schedT)return;schedT=setTimeout(()=>{schedT=null;broadcast()},400)};
+let schedT=null;const schedule=()=>{if(schedT)return;schedT=setTimeout(()=>{schedT=null;broadcast()},500)};
 
 const startLocal=()=>{isHost=true;local=true;hostInit("LOCAL");screen="live";broadcast()};
 
 const join=code=>{
-  joinCode=code;screen="wait";render();clearTimeout(retryT);
-  if(peer)try{peer.destroy()}catch(e){}
-  peer=new Peer(peerOpts);
-  const fail=msg=>{connected=false;if(retries<12){retries++;retryT=setTimeout(()=>join(code),2500)}else{toast(msg,false,4000)}render()};
-  peer.on("open",()=>{
-    hostConn=peer.connect(peerId(code),{reliable:true});
-    const to=setTimeout(()=>{if(!connected)fail("La salle ne répond pas.")},10000);
-    hostConn.on("open",()=>{clearTimeout(to);connected=true;retries=0;screen="live";hostConn.send({t:"hello",key:myKey,name:me.name,av:me.av});ls.set("bd_last",{code,at:Date.now()});flushPhotos();toast("Connecté à "+code,true,1200);render()});
-    hostConn.on("data",onHostData);
-    hostConn.on("close",()=>{if(connected){connected=false;toast("Connexion perdue, reconnexion…",false,2500);render()}fail("Impossible de se reconnecter.")});
-  });
-  peer.on("error",e=>{if(e.type==="peer-unavailable")fail("Salle introuvable. Vérifie le code.");else fail("Connexion impossible.")});
+  joinCode=code;screen="wait";gotState=false;render();clearTimeout(retryT);
+  if(cli){try{cli.end(true)}catch(e){}cli=null}
+  const T=TP(code);
+  const tryBroker=i=>{
+    const c=mq(BROKERS[i],{will:{topic:T+"/h",payload:JSON.stringify({t:"bye",key:myKey}),qos:0,retain:false}});
+    let ok=false;
+    const to=setTimeout(()=>{if(!ok){try{c.end(true)}catch(e){}if(i+1<BROKERS.length)tryBroker(i+1);else{toast("Pas de réseau ? Réessaie.",false,3000);render()}}},8000);
+    c.on("connect",()=>{
+      ok=true;clearTimeout(to);cli=c;connected=true;
+      c.subscribe([T+"/s",T+"/a",T+"/p/"+myKey]);
+      c.publish(T+"/h",JSON.stringify({t:"hello",key:myKey,name:me.name,av:me.av}));
+      ls.set("bd_last",{code,at:Date.now()});
+      setTimeout(()=>{if(!gotState&&cli===c)render()},6000);
+      flushPhotos();render();
+    });
+    c.on("message",(t,buf)=>{let m;try{m=JSON.parse(buf.toString())}catch(e){return}onHostData(m)});
+    c.on("close",()=>{if(cli===c&&connected){connected=false;render()}});
+    c.on("error",()=>{});
+  };
+  tryBroker(0);
+  clearInterval(hbT);hbT=setInterval(()=>{if(cli&&cli.connected)cli.publish(T+"/h",JSON.stringify({t:"ping",key:myKey}))},8000);
 };
 const onHostData=m=>{
   if(!m||typeof m!=="object")return;
-  if(m.t==="state"){S=m.s;bingoWatch();render()}
+  if(m.t==="state"&&m.s&&Array.isArray(m.s.players)){S=m.s;if(!gotState){gotState=true;screen="live";toast("Connecté à "+S.code,true,1200)}bingoWatch();render()}
   else if(m.t==="img"&&typeof m.id==="string"){
     if(typeof m.url==="string"&&/^assets\/portrait-[1-4]\.jpg$/.test(m.url))imgs[m.id]=m.url;
     else if(typeof m.data==="string"&&m.data.startsWith("data:image/"))imgs[m.id]=m.data;
     render();
   }
   else if(m.t==="secret"){mySecret=typeof m.w==="string"?m.w:null;render()}
+  else if(m.t==="rehello"&&cli){cli.publish(TP(joinCode)+"/h",JSON.stringify({t:"hello",key:myKey,name:me.name,av:me.av}))}
 };
-const send=(k,v)=>{haptic();if(isHost)return act(myKey,k,v);if(hostConn&&hostConn.open)hostConn.send({t:"act",k,v});else toast("Pas connecté",false,1500)};
+const clientSend=obj=>{if(cli&&cli.connected){obj.key=myKey;cli.publish(TP(joinCode)+"/h",JSON.stringify(obj));return true}return false};
+const send=(k,v)=>{haptic();if(isHost)return act(myKey,k,v);if(!clientSend({t:"act",k,v}))toast("Pas connecté, reconnexion…",false,1500)};
 const bingoWatch=()=>{const b=S&&S.bingo&&S.bingo.last;if(b&&(!lastBingo||b.at!==lastBingo)){lastBingo=b.at;haptic([20,40,20]);toast(`BINGO ! ${nameOf(b.pid)} distribue 3 gorgées`,true,3500)}};
 
-/* ---------- Photos ---------- */
+/* ---------- Photos : traitées une par une, envoyées au fil de l'eau ---------- */
 const queue=[];
-const compress=file=>new Promise(res=>{
-  const u=URL.createObjectURL(file);const im=new Image();
-  im.onload=()=>{const M=720;let w=im.naturalWidth,h=im.naturalHeight;const r=Math.min(1,M/Math.max(w,h));w=Math.round(w*r);h=Math.round(h*r);
-    const cv=document.createElement("canvas");cv.width=w;cv.height=h;cv.getContext("2d").drawImage(im,0,0,w,h);URL.revokeObjectURL(u);res(cv.toDataURL("image/jpeg",.62))};
-  im.onerror=()=>{URL.revokeObjectURL(u);res(null)};im.src=u;
+const loadImg=file=>new Promise(res=>{
+  const u=URL.createObjectURL(file);const im=new Image();let done=false;
+  const end=v=>{if(done)return;done=true;URL.revokeObjectURL(u);res(v)};
+  const to=setTimeout(()=>end(null),12000);
+  im.onload=()=>{clearTimeout(to);end(im)};im.onerror=()=>{clearTimeout(to);end(null)};im.decoding="async";im.src=u;
 });
+const compress=async file=>{
+  const im=await loadImg(file);if(!im)return null;
+  const M=640;let w=im.naturalWidth||im.width,h=im.naturalHeight||im.height;if(!w||!h)return null;
+  const r=Math.min(1,M/Math.max(w,h));w=Math.max(1,Math.round(w*r));h=Math.max(1,Math.round(h*r));
+  const cv=document.createElement("canvas");cv.width=w;cv.height=h;cv.getContext("2d").drawImage(im,0,0,w,h);
+  const d=cv.toDataURL("image/jpeg",.6);cv.width=cv.height=0;return d;
+};
+let processing=false;
 $("#fileIn").addEventListener("change",async e=>{
-  const files=[...e.target.files].slice(0,150);e.target.value="";let n=0;
-  for(const f of files){const d=await compress(f);n++;toast(`Préparation des photos ${n}/${files.length}`,false,0);if(!d)continue;
-    if(isHost)pool.push({id:uid(8),owner:myKey,data:d});else queue.push(d)}
-  if(isHost){broadcast();toast(`${files.length} photos ajoutées`,true,1800)}else flushPhotos();
+  const files=[...e.target.files].filter(f=>!f.type||f.type.startsWith("image/")).slice(0,100);e.target.value="";
+  if(!files.length)return;if(processing){toast("Photos déjà en cours d'ajout",false,1500);return}
+  processing=true;let n=0,okN=0;
+  for(const f of files){
+    n++;toast(`Ajout des photos ${n}/${files.length}`,false,0);
+    let d=null;try{d=await compress(f)}catch(err){d=null}
+    if(!d)continue;okN++;
+    if(isHost){pool.push({id:uid(8),owner:myKey,data:d});if(okN%5===0)broadcast()}
+    else{queue.push(d);flushPhotos()}
+    await new Promise(r=>setTimeout(r,30));
+  }
+  processing=false;
+  if(isHost){broadcast();toast(`${okN} photo${okN>1?"s":""} ajoutée${okN>1?"s":""}`,true,1800)}
+  else if(!queue.length)toast(`${okN} photo${okN>1?"s":""} envoyée${okN>1?"s":""}`,true,1800);
+  if(okN<files.length)setTimeout(()=>toast(`${files.length-okN} photo(s) illisible(s), ignorée(s)`,false,2500),1900);
 });
 let flushing=false;
 const flushPhotos=async()=>{
   if(flushing||isHost)return;flushing=true;
-  while(queue.length&&hostConn&&hostConn.open){const d=queue.shift();try{hostConn.send({t:"photo",data:d})}catch(e){queue.unshift(d);break}toast(`Envoi des photos · encore ${queue.length}`,false,0);await new Promise(r=>setTimeout(r,120))}
-  if(!queue.length)toast("Photos envoyées",true,1600);flushing=false;
+  while(queue.length&&cli&&cli.connected){const d=queue.shift();if(!clientSend({t:"photo",data:d})){queue.unshift(d);break}if(!processing)toast(`Envoi des photos · encore ${queue.length}`,false,0);await new Promise(r=>setTimeout(r,150))}
+  if(!queue.length&&!processing)toast("Photos envoyées",true,1600);flushing=false;
 };
 
 /* =========================================================
@@ -316,16 +351,15 @@ const joinView=()=>top(`<button class="icon-btn" data-go="home" aria-label="Reto
    <div class="stack" style="margin-top:16px"><input class="field code-field" id="codeIn" maxlength="5" placeholder="CODE" value="${esc(joinCode)}" autocomplete="off" autocapitalize="characters" aria-label="Code de la salle">
    <button class="btn btn-primary" data-go="joinCode">Rejoindre</button></div>`;
 const waitView=()=>top(`<button class="icon-btn" data-go="home" aria-label="Retour">${IC.back}</button>`,"Connexion")+
-  `<div class="card" style="text-align:center;padding:28px 16px"><img src="assets/symbol.svg" alt="" width="86" height="58" style="margin:0 auto 14px"><div class="lead">Connexion à la salle ${esc(joinCode)}…</div><p class="muted">L'hôte doit garder BANDO ouvert. Le plus fiable : être tous sur le même Wi-Fi.</p></div>
-   <div class="stack" style="margin-top:12px"><button class="btn btn-secondary" data-go="retry">Réessayer</button></div>`;
-
+  `<div class="card" style="text-align:center;padding:28px 16px"><img src="assets/symbol.svg" alt="" width="86" height="58" style="margin:0 auto 14px"><div class="lead">${connected?`En attente de la salle ${esc(joinCode)}…`:`Connexion à la salle ${esc(joinCode)}…`}</div><p class="muted">${connected?"Réseau OK. Si rien ne se passe, vérifie le code ou demande à l'hôte de rouvrir BANDO.":"Connexion au serveur BANDO…"}</p></div>
+   <div class="stack" style="margin-top:12px"><button class="btn btn-secondary" data-go="retry">Réessayer</button><button class="btn btn-ghost" data-go="join">Changer de code</button></div>`;
 /* ---------- Lobby ---------- */
 const lobbyView=()=>{
   const url=location.origin+location.pathname+"?r="+S.code;
   let h=top(logo(),"",S.bingo?`<button class="chip-btn" data-go="bingo">${KIT.bingo}Ma grille</button>`:"");
   if(!isHost&&!connected)h+=`<div class="banner">Connexion perdue. Reconnexion en cours…</div>`;
   if(isHost&&!S.local){
-    h+=`<div class="card join-card"><div class="qr" id="qr" aria-label="QR code pour rejoindre"></div><div><div class="small">Code de la salle</div><div class="code">${esc(S.code)}</div><button class="chip-btn" data-go="copy">${IC.copy}Copier le lien</button>${connected?"":`<p class="small" style="margin:8px 0 0">Ouverture…</p>`}</div></div>`;
+    h+=`<div class="card join-card"><div class="qr" id="qr" aria-label="QR code pour rejoindre"></div><div><div class="small">Code de la salle</div><div class="code">${esc(S.code)}</div><button class="chip-btn" data-go="copy">${IC.copy}Copier le lien</button>${connected?"":`<p class="small" style="margin:8px 0 0">Connexion au serveur…</p>`}</div></div>`;
   }else if(isHost){
     h+=`<div class="card"><div class="lead">Mode un téléphone</div><p class="muted" style="margin:6px 0 0">Ajoute les joueurs ci-dessous. Les votes se font sur cet écran.</p></div>`;
   }else{
@@ -534,7 +568,7 @@ document.addEventListener("click",async e=>{
     if(go==="joinUrl"){retries=0;return join(URL_ROOM)}
     if(go==="joinCode"){const c=($("#codeIn").value||"").toUpperCase().replace(/[^A-Z0-9]/g,"");if(c.length<4){toast("Code incomplet",false,1500);return}retries=0;return join(c)}
     if(go==="retry"){retries=0;return join(joinCode)}
-    if(go==="home"){if(peer&&!isHost){try{peer.destroy()}catch(x){}}clearTimeout(retryT);screen="home";render();return}
+    if(go==="home"){if(cli&&!isHost){try{cli.end(true)}catch(x){}cli=null;clearInterval(hbT)}clearTimeout(retryT);screen="home";render();return}
     if(go==="photos"){$("#fileIn").click();return}
     if(go==="copy"){try{await navigator.clipboard.writeText(location.origin+location.pathname+"?r="+S.code);toast("Lien copié",true,1400)}catch(x){toast("Copie impossible",false,1400)}return}
     if(go==="addLocal"){const n=$("#locName").value;if(!n.trim())return;hostCmd("addLocal",{name:n,av:window.__locAv||0});window.__locAv=0;return}
