@@ -11,16 +11,16 @@ const IC={
   image:ui('<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m4 17 6-5 4 4 3-3 4 4"/>'),
   users:ui('<circle cx="9" cy="8" r="3.2"/><path d="M3 19c.8-3.2 3.1-5 6-5s5.2 1.8 6 5"/><circle cx="17" cy="9" r="2.6"/><path d="M16 14.2c2.4.2 4.2 1.8 5 4.8"/>'),
   lock:ui('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),copy:ui('<rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>'),
+  thermo:ui('<path d="M10 14.5V5a2 2 0 0 1 4 0v9.5a4 4 0 1 1-4 0z"/><path d="M12 9v7"/>'),
   zoomin:ui('<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6M10 7.5v5M7.5 10h5"/>')
 };
 const GAMES=[
-  {id:"trial",n:"Pièce à conviction",d:"Une accusation, une plaidoirie, un verdict.",icon:"piece-conviction"},
-  {id:"zoom",n:"Zoom",d:"La photo se dézoome. Premier qui trouve.",icon:"zoom",photo:true},
-  {id:"caption",n:"Légende",d:"Chacun écrit sa légende. La pire boit.",icon:"legende",photo:true},
-  {id:"vm",n:"Vrai ou Mytho",d:"Une affirmation. Vrai ou mytho ?",icon:"vrai-mytho"},
+  {id:"who",n:"Qui a écrit ça ?",d:"Tout le monde répond en secret. Devine qui a écrit quoi.",icon:"legende"},
+  {id:"punch",n:"Punchline",d:"Deux joueurs complètent la phrase. La pire boit.",icon:"vrai-mytho"},
+  {id:"thermo",n:"Le Thermomètre",d:"Note-toi de 0 à 10. Les extrêmes boivent.",ui:"thermo"},
+  {id:"qdn",n:"Le Tribunal",d:"Une question, un vote secret, un condamné.",icon:"encheres"},
+  {id:"trial",n:"Le Procès",d:"Une accusation, une plaidoirie, un verdict.",icon:"piece-conviction"},
   {id:"imp",n:"Imposteur",d:"Un mot secret. Un traître dans la bande.",icon:"imposteur",min:3},
-  {id:"auction",n:"Les Enchères",d:"Combien tu peux en citer en 30 secondes ?",icon:"encheres"},
-  {id:"whose",n:"À qui la photo ?",d:"Une photo d'une galerie. À qui est-elle ?",icon:"legende",own:true},
   {id:"bingo",n:"Bingo de la nuit",d:"Ta grille pour toute la soirée.",icon:"bingo"}
 ];
 const AV=[1,2,3,4];
@@ -117,6 +117,10 @@ const newRound=()=>{
     H.g={step:"talk",in:{},und:null,words:null,first:rnd(ps).id};
   }
   else if(g==="auction"){const t=draw("auc"+H.mode,packed(THEMES,"themes"));H.g={step:"bid",t:t.t,a:t.a,in:{},win:null,bid:0,found:[],left:30}}
+  else if(g==="who"){const q=draw("who"+H.mode,packed(PROMPTS,"prompts"));H.g={step:"write",q:q.replace(/\{A\}/g,pname(rnd(ps).id)),in:{},list:[],i:0,v:{}}}
+  else if(g==="punch"){const d=shuffle(ps.map(p=>p.id)).slice(0,2);const q=draw("punch"+H.mode,packed(PUNCH,"punch"));H.g={step:"write",q:q.replace(/\{A\}/g,pname(rnd(ps).id)),duo:d,in:{},order:Math.random()<.5?[d[0],d[1]]:[d[1],d[0]],v:{}}}
+  else if(g==="thermo"){const q=draw("thermo"+H.mode,THERMO);H.g={step:"vote",q:q.replace(/\{A\}/g,pname(rnd(ps).id)),in:{}}}
+  else if(g==="qdn"){const q=draw("qdn"+H.mode,packed(QDN,"qdn"));H.g={step:"vote",q:q[0],s:q[1],in:{}}}
   else if(g==="trial"){
     const cards=ACC.map(x=>({x}));
     if(H.mode==="bande"&&PACK)PACK.acc.forEach(([n,x])=>{const p=ps.find(p=>p.name.toLowerCase()===n.toLowerCase());if(p)cards.push({fixed:p.id,x})});
@@ -124,8 +128,7 @@ const newRound=()=>{
     const acc=c.fixed||rnd(ps).id;
     const accP=H.players.find(p=>p.id===acc);
     let ph=null;
-    const theirs=pool.filter(x=>x.owner===acc).concat(accP&&accP.av?[PORTRAITS[accP.av-1]]:[]);
-    if(theirs.length&&Math.random()<.85){ph=rnd(theirs);sendImg(ph)}else if(Math.random()<.5)ph=pickPhoto("trial");
+    if(accP&&accP.av){ph=PORTRAITS[accP.av-1];sendImg(ph)}
     H.g={step:"plead",acc,txt:c.x.replace(/\{A\}/g,pname(acc)),img:ph?ph.id:null,in:{},label:new Date().toLocaleDateString("fr-FR",{month:"long",year:"numeric"})};
   }
   broadcast();sendSecrets();
@@ -150,7 +153,12 @@ const act=(pid,k,v)=>{
   }
   const g=H.g;if(!g)return;
   const G=H.game;
-  if(k==="vote"&&g.step==="vote"&&["whose","vm","imp"].includes(G)){if(G==="imp"&&v===pid)return;g.in[pid]=v}
+  if(k==="vote"&&g.step==="vote"&&["whose","vm","imp","qdn"].includes(G)){if((G==="imp"||G==="qdn")&&v===pid)return;if(G==="qdn"&&!H.players.some(x=>x.id===v))return;g.in[pid]=v}
+  else if(k==="cap"&&g.step==="write"&&G==="who"){const t=String(v||"").trim().slice(0,160);if(t)g.in[pid]=t}
+  else if(k==="cap"&&g.step==="write"&&G==="punch"){if(!g.duo.includes(pid))return;const t=String(v||"").trim().slice(0,120);if(t)g.in[pid]=t}
+  else if(k==="guess"&&g.step==="guess"&&G==="who"){if(H.players.some(x=>x.id===v))g.v[pid]=v}
+  else if(k==="pvote"&&g.step==="vote"&&G==="punch"){if(g.duo.includes(pid))return;if(v===0||v===1)g.v[pid]=v}
+  else if(k==="temp"&&g.step==="vote"&&G==="thermo"){const n=Math.round(+v);if(n>=0&&n<=10)g.in[pid]=n}
   else if(k==="cap"&&g.step==="write"){const t=String(v||"").trim().slice(0,120);if(t)g.in[pid]=t}
   else if(k==="capvote"&&g.step==="vote"){if(g.caps[v]&&g.caps[v].pid!==pid)g.v[pid]=v}
   else if(k==="buzz"&&g.step==="run"&&G==="zoom"){if(!g.locked.includes(pid)&&!g.buzz.includes(pid)&&pid!==g.owner)g.buzz.push(pid)}
@@ -166,6 +174,8 @@ const hostCmd=(c,v)=>{
   if(c==="menu")return toMenu();
   if(c==="next")return newRound();
   if(c==="reveal"&&g){g.step="reveal";stopTick()}
+  if(c==="toVote"&&g&&H.game==="who"){g.list=shuffle(Object.entries(g.in).map(([pid,text])=>({pid,text})));g.i=0;g.v={};g.step=g.list.length?"guess":"empty";return broadcast()}
+  if(c==="nextAns"&&g){if(g.i+1<g.list.length){g.i++;g.v={};g.step="guess";return broadcast()}return newRound()}
   if(c==="toVote"&&g){if(H.game==="caption")g.caps=shuffle(Object.entries(g.in).map(([pid,text])=>({pid,text})));g.step="vote"}
   if(c==="impReveal"&&g){g.step="reveal";g.und=SEC.und;g.words={civ:SEC.civ,und:SEC.undw}}
   if(c==="zoomOk"&&g){g.win=g.buzz.shift();g.step="reveal";stopTick()}
@@ -342,7 +352,7 @@ const homeView=()=>{
   h+=`<button class="btn btn-secondary" data-go="join">${IC.qr}Rejoindre une partie</button>`;
   h+=`<button class="btn btn-ghost" data-go="local">${IC.phone}Jouer sur un téléphone</button>`;
   if(canResume)h+=`<button class="btn btn-ghost" data-go="resume">Reprendre la salle ${esc(saved.H.code)}</button>`;
-  h+=`</div><div class="h3">Les jeux</div><div class="games">${GAMES.map(G=>`<div class="game-row" style="cursor:default"><span class="ic">${KIT[G.icon]}</span><span class="tx"><b>${esc(G.n)}</b><small>${esc(G.d)}</small></span></div>`).join("")}</div>`;
+  h+=`</div><div class="h3">Les jeux</div><div class="games">${GAMES.map(G=>`<div class="game-row" style="cursor:default"><span class="ic">${G.ui?IC[G.ui]:KIT[G.icon]}</span><span class="tx"><b>${esc(G.n)}</b><small>${esc(G.d)}</small></span></div>`).join("")}</div>`;
   h+=`<p class="small" style="margin-top:20px;text-align:center">Jamais plus de 3 gorgées par manche. L'eau compte aussi.</p>`;
   return h;
 };
@@ -363,10 +373,9 @@ const lobbyView=()=>{
   }else if(isHost){
     h+=`<div class="card"><div class="lead">Mode un téléphone</div><p class="muted" style="margin:6px 0 0">Ajoute les joueurs ci-dessous. Les votes se font sur cet écran.</p></div>`;
   }else{
-    h+=`<div class="card"><div class="small">Salle ${esc(S.code)}</div><div class="lead" style="margin-top:4px">${esc(S.hostName)} choisit le jeu.</div><p class="muted" style="margin:6px 0 0">Ajoute tes photos en attendant.</p></div>`;
+    h+=`<div class="card"><div class="small">Salle ${esc(S.code)}</div><div class="lead" style="margin-top:4px">${esc(S.hostName)} choisit le jeu.</div><p class="muted" style="margin:6px 0 0">Garde ton téléphone en main, tout se joue dessus.</p></div>`;
   }
-  h+=`<div class="h3">Joueurs · ${onPlayers().length}</div><div class="plist">${S.players.map(p=>`<div class="prow">${avatar(p)}<div class="nm">${esc(p.name)}${isMe(p.id)?` <span class="small">(toi)</span>`:""}<div class="meta">${p.local?"sans téléphone":p.on?"connecté":"déconnecté"} · ${p.photos} photo${p.photos>1?"s":""}</div></div>${isHost&&!isMe(p.id)?`<button class="x" data-host="kick" data-v="${esc(p.id)}" aria-label="Retirer ${esc(p.name)}">${IC.x}</button>`:""}</div>`).join("")}</div>`;
-  if(!S.local)h+=`<div class="stack" style="margin-top:10px"><button class="btn btn-secondary" data-go="photos">${IC.image}Ajouter mes photos</button></div><p class="small">Sélectionne d'un coup un gros paquet dans ta galerie. Elles tournent au hasard pendant les jeux et ne sont stockées nulle part.</p>`;
+  h+=`<div class="h3">Joueurs · ${onPlayers().length}</div><div class="plist">${S.players.map(p=>`<div class="prow">${avatar(p)}<div class="nm">${esc(p.name)}${isMe(p.id)?` <span class="small">(toi)</span>`:""}<div class="meta">${p.local?"sans téléphone":p.on?"connecté":"déconnecté"}</div></div>${isHost&&!isMe(p.id)?`<button class="x" data-host="kick" data-v="${esc(p.id)}" aria-label="Retirer ${esc(p.name)}">${IC.x}</button>`:""}</div>`).join("")}</div>`;
   if(isHost){
     h+=`<div class="h3">Joueur sans téléphone</div><div class="stack"><input class="field" id="locName" maxlength="16" placeholder="Prénom" aria-label="Prénom du joueur sans téléphone">${pickerHTML(window.__locAv||0,"loc")}<button class="btn btn-secondary btn-sm" data-go="addLocal" style="width:100%">Ajouter ce joueur</button></div>`;
     h+=`<div class="h3">Contenu</div>${S.mode==="bande"?`<div class="card"><span class="accent">${IC.check.replace("<svg",'<svg width="18" height="18" style="vertical-align:-3px"')}</span> Dossiers de la bande débloqués.</div>`:`<div class="input-send"><input class="field" id="pw" type="password" placeholder="Mot de passe de la bande" aria-label="Mot de passe"><button data-go="unlock" aria-label="Débloquer">${IC.lock}</button></div><p class="small">Sans mot de passe, BANDO reste tout public.</p>`}`;
@@ -374,9 +383,9 @@ const lobbyView=()=>{
       const hasOwn=S.players.some(p=>p.photos>0);
       const dis=(G.own&&!hasOwn)||(G.min&&onPlayers().length<G.min);
       const label=G.id==="bingo"?(S.bingo?"Ouvrir ma grille":G.d):(G.own&&!hasOwn?"Ajoutez d'abord vos photos.":G.min&&onPlayers().length<G.min?`${G.min} joueurs minimum.`:G.d);
-      return `<button class="game-row ${G.id==="bingo"&&S.bingo?"on":""}" ${G.id==="bingo"&&S.bingo?'data-go="bingo"':`data-host="game" data-v="${G.id}"`} ${dis?"disabled":""}><span class="ic">${KIT[G.icon]}</span><span class="tx"><b>${esc(G.n)}</b><small>${esc(label)}</small></span><span class="chev">${IC.chev}</span></button>`}).join("")}</div>`;
+      return `<button class="game-row ${G.id==="bingo"&&S.bingo?"on":""}" ${G.id==="bingo"&&S.bingo?'data-go="bingo"':`data-host="game" data-v="${G.id}"`} ${dis?"disabled":""}><span class="ic">${G.ui?IC[G.ui]:KIT[G.icon]}</span><span class="tx"><b>${esc(G.n)}</b><small>${esc(label)}</small></span><span class="chev">${IC.chev}</span></button>`}).join("")}</div>`;
   }else{
-    h+=`<div class="h3">Les jeux</div><div class="games">${GAMES.map(G=>`<div class="game-row" style="cursor:default"><span class="ic">${KIT[G.icon]}</span><span class="tx"><b>${esc(G.n)}</b><small>${esc(G.d)}</small></span></div>`).join("")}</div>`;
+    h+=`<div class="h3">Les jeux</div><div class="games">${GAMES.map(G=>`<div class="game-row" style="cursor:default"><span class="ic">${G.ui?IC[G.ui]:KIT[G.icon]}</span><span class="tx"><b>${esc(G.n)}</b><small>${esc(G.d)}</small></span></div>`).join("")}</div>`;
   }
   h+=`<p class="small" style="margin-top:20px;text-align:center">Jamais plus de 3 gorgées par manche. L'eau compte aussi.</p>`;
   return h;
@@ -384,10 +393,12 @@ const lobbyView=()=>{
 
 /* ---------- Saisies (moi + joueurs sans téléphone sur l'écran hôte) ---------- */
 const answered=()=>{
-  const g=S.g,G=S.game;if(!g)return{};
-  if(["whose","vm","imp","auction","trial"].includes(G)&&["vote","bid"].includes(g.step))return g.in;
-  if(G==="caption"&&g.step==="write")return g.in;
+  const g=S.g,G=S.game;if(!g)return null;
+  if(["whose","vm","imp","auction","trial","qdn","thermo"].includes(G)&&["vote","bid"].includes(g.step))return g.in;
+  if((G==="caption"||G==="who"||G==="punch")&&g.step==="write")return g.in;
   if(G==="caption"&&g.step==="vote")return g.v;
+  if(G==="who"&&g.step==="guess")return g.v;
+  if(G==="punch"&&g.step==="vote")return g.v;
   return null;
 };
 const inputFor=pid=>{
@@ -401,6 +412,14 @@ const inputFor=pid=>{
     if(g.locked.includes(pid))return `<p class="muted" style="text-align:center">Raté. Tu ne peux plus répondre sur cette photo.</p>`;
     const b=g.buzz.includes(pid);return `<button class="btn btn-primary" style="margin-top:12px" ${A("buzz",1)} ${b?"disabled":""}>${b?"En attente…":"Répondre"}</button>`;
   }
+  if((G==="who"||G==="punch")&&g.step==="write"){
+    if(G==="punch"&&!g.duo.includes(pid))return pid===myKey?`<p class="muted" style="text-align:center">Les deux duellistes écrivent. Prépare ton vote.</p>`:"";
+    return g.in[pid]?`<p class="muted" style="text-align:center">Réponse envoyée.</p>`:`<div class="input-send" style="margin-top:14px"><input class="field" id="cap-${esc(pid)}" maxlength="${G==="who"?160:120}" placeholder="${G==="who"?"Ta réponse, anonyme…":"Ta punchline…"}" aria-label="Ta réponse" autocomplete="off"><button ${A("cap","")} aria-label="Envoyer">${IC.send}</button></div>`;
+  }
+  if(G==="who"&&g.step==="guess")return `<div class="pchoices">${ps.map(p=>`<button class="pchoice ${g.v[pid]===p.id?"on":""}" ${A("guess",p.id)}>${avatar(p,"sm")}<span>${esc(p.name)}</span></button>`).join("")}</div>`;
+  if(G==="punch"&&g.step==="vote"){if(g.duo.includes(pid))return pid===myKey?`<p class="muted" style="text-align:center">Les autres votent. Croise les doigts.</p>`:"";return `<div class="caps">${g.order.map((d,i)=>`<button class="capt ${g.v[pid]===i?"on":""}" ${A("pvote",i)}>${esc(g.in[d]||"(pas de réponse)")}</button>`).join("")}</div>`}
+  if(G==="thermo"&&g.step==="vote")return `<div class="bids" style="grid-template-columns:repeat(6,minmax(0,1fr))">${[0,1,2,3,4,5,6,7,8,9,10].map(n=>`<button class="choice ${g.in[pid]===n?"on":""}" ${A("temp",n)}>${n}</button>`).join("")}</div>`;
+  if(G==="qdn"&&g.step==="vote")return `<div class="pchoices">${ps.filter(p=>p.id!==pid).map(p=>`<button class="pchoice ${g.in[pid]===p.id?"on":""}" ${A("vote",p.id)}>${avatar(p,"sm")}<span>${esc(p.name)}</span></button>`).join("")}</div>`;
   if(G==="vm"&&g.step==="vote")return `<div class="choices"><button class="choice ${g.in[pid]==="V"?"on":""}" ${A("vote","V")}>Vrai</button><button class="choice ${g.in[pid]==="M"?"on":""}" ${A("vote","M")}>Mytho</button></div>`;
   if(G==="imp"&&g.step==="vote")return `<div class="pchoices">${ps.filter(p=>p.id!==pid).map(p=>`<button class="pchoice ${g.in[pid]===p.id?"on":""}" ${A("vote",p.id)}>${avatar(p,"sm")}<span>${esc(p.name)}</span></button>`).join("")}</div>`;
   if(G==="auction"&&g.step==="bid")return `<div class="bids">${[1,2,3,4,5,6,7,8,9].map(n=>`<button class="choice ${g.in[pid]===n?"on":""}" ${A("bid",n)}>${n}</button>`).join("")}</div>`;
@@ -408,7 +427,7 @@ const inputFor=pid=>{
   return "";
 };
 const inputs=()=>{let h=inputFor(myKey);localPlayers().forEach(p=>{const x=inputFor(p.id);if(x)h+=`<div class="local"><div class="small">${avatar(p,"sm")} Pour ${esc(p.name)}</div>${x}</div>`});return h};
-const avRow=()=>{const a=answered();if(!a)return"";const ex=S.game==="trial"?[S.g.acc]:[];return `<div class="avrow">${onPlayers().filter(p=>!ex.includes(p.id)).map(p=>avatar(p,"sm",a[p.id]!==undefined)).join("")}</div>`};
+const avRow=()=>{const a=answered();if(!a)return"";const g=S.g;let ps=onPlayers();if(S.game==="trial")ps=ps.filter(p=>p.id!==g.acc);if(S.game==="punch")ps=g.step==="write"?ps.filter(p=>g.duo.includes(p.id)):ps.filter(p=>!g.duo.includes(p.id));return `<div class="avrow">${ps.map(p=>avatar(p,"sm",a[p.id]!==undefined)).join("")}</div>`};
 const resultBox=(ids,big,line,pillTxt,dark=false)=>`<div class="result"><div class="big">${big}</div>${ids.length?`<div class="who">${ids.map(id=>`<div class="p">${avatar(pOf(id),ids.length>2?"lg":"xl")}<div class="nm">${esc(nameOf(id))}</div>${pillTxt?`<span class="pill ${dark?"dark":""}">${esc(pillTxt)}</span>`:""}</div>`).join("")}</div>`:""}${line?`<div class="line">${line}</div>`:""}</div>`;
 const bars=(cnt)=>{const max=Math.max(1,...Object.values(cnt));return `<div class="bars">${Object.entries(cnt).sort((a,b)=>b[1]-a[1]).map(([k,n])=>`<div class="bar">${avatar(pOf(k),"sm")}<div class="tr"><i style="width:${n/max*100}%"></i></div><b>${n}</b></div>`).join("")}</div>`};
 const tally=(obj,keys)=>{const c={};keys.forEach(k=>c[k]=0);Object.values(obj).forEach(v=>{if(v in c)c[v]++});return c};
@@ -424,7 +443,49 @@ const gameView=()=>{
   if(g.step==="nophoto")return h+`<div class="statement"><div class="lead">Il faut vos photos pour ce jeu.</div></div>`+hostBtn("Retour au menu","menu","btn-secondary");
   const ps=onPlayers();
 
-  if(G==="vm"){
+  if(G==="who"){
+    if(g.step==="write")h+=`<div class="statement"><div class="lead">${esc(g.q)}</div></div><p class="muted" style="text-align:center;margin:10px 0 0">Réponse anonyme. Les autres devront deviner que c'est toi.</p>`+inputs()+avRow()+hostBtn("Lire les réponses","toVote");
+    else if(g.step==="empty")h+=`<div class="statement"><div class="lead">Personne n'a répondu.</div></div>`+hostBtn("Question suivante","next");
+    else{const cur=g.list[g.i];
+      h+=`<div class="small" style="text-align:center">${esc(g.q)}</div><div class="statement" style="margin-top:10px"><div><div class="small">Réponse ${g.i+1} / ${g.list.length}</div><div class="lead" style="margin-top:8px">« ${esc(cur.text)} »</div></div></div>`;
+      if(g.step==="guess")h+=`<div class="lead" style="text-align:center;margin-top:16px">Qui a écrit ça ?</div>`+inputs()+avRow()+hostBtn("Révéler l'auteur","reveal");
+      else{const right=Object.entries(g.v).filter(([k,v])=>v===cur.pid&&k!==cur.pid).map(([k])=>k);const wrong=Object.entries(g.v).filter(([k,v])=>v!==cur.pid&&k!==cur.pid).map(([k])=>k);
+        h+=right.length?resultBox([cur.pid],`C'était ${esc(nameOf(cur.pid))}.`,`Démasqué par ${names(right)}.${wrong.length?`<br>Se sont trompés, ${sips(2)} chacun : ${names(wrong)}.`:""}`,`Boit ${sips(2)}`):resultBox([cur.pid],`C'était ${esc(nameOf(cur.pid))}.`,`Personne ne l'a grillé.${wrong.length?` Les autres boivent 2.`:""}`,"Distribue 3",true);
+        h+=hostBtn(g.i+1<g.list.length?"Réponse suivante":"Nouvelle question","nextAns");}
+    }
+  }
+  else if(G==="punch"){
+    h+=`<div class="statement"><div class="lead">${esc(g.q)}</div></div><div style="display:flex;align-items:center;justify-content:center;gap:12px;margin-top:14px">${avatar(pOf(g.duo[0]),"lg")}<span class="h2 accent">VS</span>${avatar(pOf(g.duo[1]),"lg")}</div>`;
+    if(g.step==="write")h+=inputs()+avRow()+hostBtn("Passer au vote","toVote");
+    else if(g.step==="vote")h+=`<div class="lead" style="text-align:center;margin-top:14px">Vote pour la meilleure.</div>`+inputs()+avRow()+hostBtn("Résultats","reveal");
+    else{const c=[0,0];Object.values(g.v).forEach(i=>c[i]++);const voters=Object.keys(g.v).length;
+      const wi=c[0]===c[1]?-1:(c[0]>c[1]?0:1);
+      if(wi<0)h+=resultBox(g.order,"Égalité.",g.order.map((d,i)=>`${esc(nameOf(d))} : « ${esc(g.in[d]||"rien")} » · ${c[i]} vote${c[i]>1?"s":""}`).join("<br>"),`Boit ${sips(2)}`,true);
+      else{const w=g.order[wi],l=g.order[1-wi];const crush=c[1-wi]===0&&voters>1;
+        h+=resultBox([w],"Punchline gagnante",`« ${esc(g.in[w]||"rien")} » · ${c[wi]} vote${c[wi]>1?"s":""}`,"Distribue 2");
+        h+=resultBox([l],crush?"Humiliation totale.":"Punchline perdante",`« ${esc(g.in[l]||"rien")} » · ${c[1-wi]} vote${c[1-wi]>1?"s":""}`,`Boit ${sips(crush?3:2)}`,true);}
+      h+=hostBtn("Duel suivant","next");}
+  }
+  else if(G==="thermo"){
+    h+=`<div class="statement"><div class="lead">${esc(g.q)}</div></div>`;
+    if(g.step==="vote")h+=`<p class="muted" style="text-align:center;margin:10px 0 0">0 = pas du tout · 10 = à fond. Les deux extrêmes boivent.</p>`+inputs()+avRow()+hostBtn("Révéler","reveal");
+    else{const e=Object.entries(g.in).sort((a,b)=>a[1]-b[1]);
+      if(!e.length)h+=`<p class="muted">Aucune réponse.</p>`;
+      else{const lo=e[0][1],hi=e[e.length-1][1];const avg=(e.reduce((t,x)=>t+x[1],0)/e.length).toFixed(1);
+        h+=`<div class="bars">${e.map(([k,n])=>`<div class="bar">${avatar(pOf(k),"sm")}<div class="tr"><i style="width:${n*10}%"></i></div><b>${n}</b></div>`).join("")}</div>`;
+        if(lo===hi)h+=resultBox([],"Unanimité suspecte.",`Tout le monde a mis ${lo}. Tout le monde boit 1.`,"");
+        else{const ext=e.filter(x=>x[1]===lo||x[1]===hi).map(x=>x[0]);h+=resultBox(ext,"Les extrêmes boivent.",`Moyenne de la bande : ${avg}`,`Boit ${sips(2)}`)}}
+      h+=hostBtn("Question suivante","next");}
+  }
+  else if(G==="qdn"){
+    h+=`<div class="statement"><div class="lead">${esc(g.q)}</div></div>`;
+    if(g.step==="vote")h+=`<p class="muted" style="text-align:center;margin:10px 0 0">Vote secret. Le plus désigné boit ${sips(g.s)}.</p>`+inputs()+avRow()+hostBtn("Rendre le verdict","reveal");
+    else{const cnt=tally(g.in,ps.map(p=>p.id));const max=Math.max(0,...Object.values(cnt));const top_=max?Object.keys(cnt).filter(k=>cnt[k]===max):[];
+      const unan=top_.length===1&&max===ps.length-1&&ps.length>2;
+      h+=top_.length?resultBox(top_,unan?"Condamné à l'unanimité.":top_.length>1?"Égalité, tous condamnés.":"Condamné.",esc(g.q),`Boit ${sips(Math.min(3,g.s+(unan?1:0)))}`):resultBox([],"Aucun vote.","","");
+      h+=bars(cnt)+hostBtn("Question suivante","next");}
+  }
+  else if(G==="vm"){
     h+=`<div class="statement"><div class="lead">${esc(g.q)}</div></div>`;
     if(g.step==="vote")h+=inputs()+avRow()+hostBtn("Révéler","reveal");
     else{const wrong=Object.entries(g.in).filter(([k,v])=>(v==="V")!==g.ans).map(([k])=>k);
@@ -456,7 +517,7 @@ const gameView=()=>{
     }
   }
   else if(G==="trial"){
-    if(g.img)h+=`<div class="polaroid">${photo(g.img)}<div class="cap">Pièce n°${S.round}</div></div>`;
+    if(g.img)h+=`<div class="polaroid">${photo(g.img)}<div class="cap">Pièce n°${S.round} · ${esc(nameOf(g.acc))}</div></div>`;
     h+=`<div style="display:flex;align-items:center;gap:12px;margin-top:18px">${avatar(pOf(g.acc),"lg")}<div><div class="small">Accusé</div><div class="h2">${esc(nameOf(g.acc))}</div></div></div><div class="statement" style="min-height:0;margin-top:12px;padding:20px"><div class="lead">${esc(g.txt)}</div></div>`;
     if(g.step==="plead")h+=`<p class="muted" style="text-align:center">${esc(nameOf(g.acc))} a 30 secondes pour plaider.</p>`+hostBtn("Passer au verdict","toVote");
     else if(g.step==="vote")h+=inputs()+avRow()+hostBtn("Rendre le verdict","reveal");
@@ -582,7 +643,7 @@ document.addEventListener("click",async e=>{
   if(t.dataset.act){
     const pid=t.dataset.pid;let v=t.dataset.v;const k=t.dataset.act;
     if(k==="cap"){const inp=document.getElementById("cap-"+pid);v=inp?inp.value:"";if(!v.trim())return}
-    if(["capvote","bid","tile","btick"].includes(k))v=+v;
+    if(["capvote","bid","tile","btick","pvote","temp"].includes(k))v=+v;
     if(isHost&&pid!==myKey){haptic();const p=H.players.find(x=>x.id===pid);if(p&&p.local)act(pid,k,v)}else send(k,v);
   }
 });
